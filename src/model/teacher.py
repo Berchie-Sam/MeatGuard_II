@@ -146,6 +146,13 @@ BASELINE_ARCHS = {
     "shufflenet_v2_x1_0": (tvm.shufflenet_v2_x1_0, tvm.ShuffleNet_V2_X1_0_Weights.IMAGENET1K_V1),
     "efficientnet_b0": TEACHER_ARCHS["efficientnet_b0"],
 }
+# ImageNet-pretrained CNN-transformer hybrids from timm (revision R1, reviewer comment 6): the pretrained counterparts
+# of MeatGuard-S's design. Trained as baselines with the same recipe; timm is imported only when one is built.
+TIMM_ARCHS = {
+    "mobilevit_xxs": "mobilevit_xxs.cvnets_in1k",
+    "edgenext_xx_small": "edgenext_xx_small.in1k",
+}
+BASELINE_ARCHS.update({name: None for name in TIMM_ARCHS})
 ALL_ARCHS = {**TEACHER_ARCHS, **BASELINE_ARCHS}
 
 
@@ -170,8 +177,14 @@ class ImageNetTeacher(nn.Module):
         super().__init__()
         if arch not in ALL_ARCHS:
             raise ValueError(f"Unknown architecture '{arch}'. Choose from {sorted(ALL_ARCHS)}")
-        ctor, weights = ALL_ARCHS[arch]
         self.arch = arch
+        if arch in TIMM_ARCHS:
+            import timm
+            # num_classes=0: timm returns the pooled features (no classifier), the input of the new head
+            self.body = timm.create_model(TIMM_ARCHS[arch], pretrained=pretrained, num_classes=0)
+            self.fc = nn.Linear(self.body.num_features, num_classes)
+            return
+        ctor, weights = ALL_ARCHS[arch]
         self.body = ctor(weights=weights if pretrained else None)
         parent, attr, last = _last_linear(self.body)
         setattr(parent, attr, nn.Identity())

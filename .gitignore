@@ -67,3 +67,4 @@ temp/
 # Training runs and downloaded pretrained weights
 runs/
 artifacts/weights/
+notebooks/run_on_Colab/

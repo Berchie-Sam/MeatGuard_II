@@ -1,0 +1,8 @@
+# Specimen-level split of the cropped MeatScan images (src/data/specimen_groups.py) — the split used in the paper.
+# Same images as meatscan_crops; only the split file differs. Paths are relative to the repository root.
+source: "data/raw/MeatScan"
+root: "data/processed/full"
+path: "data/processed/full/crops"
+split_file: "runs/specimen_check/specimens.csv"
+masks: "data/processed/full/masks"
+class_names: ["Fresh_CowMeat", "Spoiled_CowMeat"]

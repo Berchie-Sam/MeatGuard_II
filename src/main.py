@@ -24,6 +24,14 @@ Usage (from the repository root):
     python -m src.main --mode all --runs runs_colab
     python -m src.main --mode all --smoke          # three batches per step, results in <runs>_smoke/
     python -m src.main --mode teacher --dry-run    # print the commands only
+
+Multiple training seeds (revision R1; settings in the config's `seeds` and `seed_runs`):
+    python -m src.main --config configs/config_r1.yaml --all-seeds          # seed_runs.steps for every seed
+    python -m src.main --config configs/config_r1.yaml --seed 1 --mode distill
+Each seed writes to <runs>/seed_<s>/. Seeds other than the primary one retrain only seed_runs.teacher_arch as the
+teacher (selected once, on the primary seed). With seed_runs.adopt_primary, seed_<primary>/ starts as a copy of the
+primary run in <runs>/, so the published models are reused rather than retrained. In seed mode a step whose result
+file already exists is skipped (use --force to run it again).
 """
 import argparse
 import shutil
@@ -38,6 +46,12 @@ from src.utils.config_manager import ConfigManager  # noqa: E402
 STEPS = ["sessions", "segment", "teacher", "baselines", "scratch", "distill", "compress", "export",
          "evaluate", "xai", "collect"]
 ALL = STEPS[2:]
+# file written last by each step; in seed mode a step whose file exists is skipped
+DONE = {"teacher": "teacher/teacher_selection.json", "scratch": "student/scratch/summary.json",
+        "distill": "student/distilled/summary.json", "compress": "student/pruned/summary.json",
+        "export": "student/export/summary.json", "evaluate": "results/test_results.json",
+        "xai": "xai/xai_summary.json"}
+ADOPT = ("teacher", "baselines", "student")            # folders copied from the primary run into seed_<primary>/
 
 
 def flags(**kw):
@@ -64,12 +78,32 @@ def reuse_teacher_run(runs, arch):
     return False
 
 
-def commands(step, cfg, runs, smoke):
+def step_done(step, cfg, runs):
+    """True when the step's final result file exists (for baselines: every configured baseline has finished)."""
+    if step == "baselines":
+        archs = cfg.get("baselines", [])
+        return bool(archs) and all((runs / "baselines" / a / "summary.json").exists() for a in archs)
+    return step in DONE and (runs / DONE[step]).exists()
+
+
+def adopt_primary_run(primary, target):
+    """Start seed_<primary>/ as a copy of the primary run (teacher, baselines, student; not results or xai)."""
+    if any((target / d).exists() for d in ADOPT):
+        return False
+    copied = [d for d in ADOPT if (primary / d).is_dir()]
+    for d in copied:
+        shutil.copytree(primary / d, target / d)
+    if copied:
+        print(f"[seeds] {target} starts from the primary run in {primary}: {', '.join(copied)}")
+    return bool(copied)
+
+
+def commands(step, cfg, runs, smoke, seed_value=None, seed_mode=False):
     """The `python -m ...` argument lists for one step."""
     data = cfg["data_details"]
     common = flags(data=data["path"], split_file=data.get("split_file"), device=cfg.get("device", "auto"))
     workers = flags(num_workers=cfg.get("num_workers", 4))
-    seed = flags(seed=cfg.get("seed", 42))
+    seed = flags(seed=cfg.get("seed", 42) if seed_value is None else seed_value)
     smoke_flag = flags(smoke=smoke)
     t, s = dict(cfg.get("teacher", {})), dict(cfg.get("training", {}))
     kd, comp, xai = cfg.get("distillation", {}), dict(cfg.get("compression", {})), cfg.get("xai", {})
@@ -88,8 +122,12 @@ def commands(step, cfg, runs, smoke):
         return [["src.data.segment_meat", *flags(src=data["source"], out=data["root"])]]
     if step == "teacher":
         out = flags(out=runs / "teacher")
+        archs = t.get("archs", [])
+        fixed = cfg.get("seed_runs", {}).get("teacher_arch")
+        if seed_mode and fixed:                         # the architecture was selected once, on the primary seed
+            archs = [fixed]
         return ([["src.train_teacher", "train", *flags(arch=a), *common, *out, *workers, *seed, *teacher_args,
-                  *smoke_flag] for a in t.get("archs", [])] +
+                  *smoke_flag] for a in archs] +
                 [["src.train_teacher", "select", *common, *out, *workers]])
     if step == "baselines":
         archs = [a for a in cfg.get("baselines", []) if not reuse_teacher_run(runs, a)]
@@ -133,24 +171,64 @@ def main():
     ap.add_argument("--runs", help="override runs_dir")
     ap.add_argument("--smoke", action="store_true", help="three batches per step; results in <runs>_smoke/")
     ap.add_argument("--dry-run", action="store_true", help="print the commands without running them")
+    ap.add_argument("--seed", type=int, help="train with this seed; results in <runs>/seed_<s>/")
+    ap.add_argument("--all-seeds", action="store_true", help="every seed in the config's `seeds`, one after another")
+    ap.add_argument("--force", action="store_true", help="seed mode: run steps whose result file already exists")
+    ap.add_argument("--data", help="override the data path (model input, e.g. crops/ on the Colab VM)")
+    ap.add_argument("--split-file", help="override the split file (e.g. a different specimen-level split)")
+    ap.add_argument("--steps", help="seed mode: comma-separated steps instead of seed_runs.steps, e.g. "
+                                    "teacher,baselines,scratch,evaluate")
+    ap.add_argument("--baselines", help="comma-separated baseline architectures instead of the config's list")
     args = ap.parse_args()
 
     cfg = ConfigManager(args.config).config
+    if args.data:
+        cfg["data_details"]["path"] = args.data
+    if args.split_file:
+        cfg["data_details"]["split_file"] = args.split_file
+    if args.baselines:
+        cfg["baselines"] = args.baselines.split(",")
     mode = args.mode or cfg.get("mode", "all")
     runs = Path(args.runs or cfg.get("runs_dir", "runs"))
     if args.smoke:
         runs = runs.with_name(runs.name + "_smoke")
-    steps = ALL if mode == "all" else [mode]
-    for step in steps:
-        for cmd in commands(step, cfg, runs, args.smoke):
-            full = [sys.executable, "-m", *map(str, cmd)]
-            print(f"\n=== [{step}] {' '.join(full[1:])}", flush=True)
-            if args.dry_run:
+    seed_mode = args.all_seeds or args.seed is not None
+    seed_cfg = cfg.get("seed_runs", {})
+    primary = cfg.get("seed", 42)
+    if args.all_seeds:
+        seeds = cfg.get("seeds") or sys.exit("--all-seeds needs a `seeds` list in the config")
+    else:
+        seeds = [args.seed if args.seed is not None else None]
+    if args.steps:
+        steps = args.steps.split(",")
+        unknown = [s for s in steps if s not in STEPS]
+        if unknown:
+            sys.exit(f"Unknown steps {unknown}. Choose from {STEPS}")
+    elif mode == "all":
+        steps = seed_cfg.get("steps", ALL) if seed_mode else ALL
+    else:
+        steps = [mode]
+
+    for s in seeds:
+        run_dir = runs / f"seed_{s}" if seed_mode else runs
+        if seed_mode:
+            print(f"\n##### seed {s}: {run_dir}", flush=True)
+            if s == primary and seed_cfg.get("adopt_primary") and not args.dry_run:
+                adopt_primary_run(runs, run_dir)
+        for step in steps:
+            if seed_mode and not args.force and step_done(step, cfg, run_dir):
+                print(f"\n=== [{step}] already done in {run_dir} (--force to rerun)", flush=True)
                 continue
-            result = subprocess.run(full, cwd=ROOT)
-            if result.returncode != 0:
-                sys.exit(f"Step '{step}' failed (exit code {result.returncode}).")
-    print(f"\nDone: {', '.join(steps)}. Results in {runs}/")
+            for cmd in commands(step, cfg, run_dir, args.smoke, seed_value=s, seed_mode=seed_mode):
+                full = [sys.executable, "-m", *map(str, cmd)]
+                print(f"\n=== [{step}] {' '.join(full[1:])}", flush=True)
+                if args.dry_run:
+                    continue
+                result = subprocess.run(full, cwd=ROOT)
+                if result.returncode != 0:
+                    sys.exit(f"Step '{step}' failed (exit code {result.returncode}).")
+    where = f"{runs}/seed_<s>/" if seed_mode else f"{runs}/"
+    print(f"\nDone: {', '.join(steps)}. Results in {where}")
 
 
 if __name__ == "__main__":

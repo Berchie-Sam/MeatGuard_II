@@ -19,63 +19,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.stats import binomtest, chi2
+
+from src.stats.cluster import boot_ci, metrics, paired_comparison
 
 N_BOOT = 10000
 SEED = 0
-
-
-def metrics(y, p, thr=0.5):
-    pred = (p > thr).astype(int)  # ties at 0.5 -> fresh, as argmax in evaluate.py
-    tp = int(((pred == 1) & (y == 1)).sum()); tn = int(((pred == 0) & (y == 0)).sum())
-    fp = int(((pred == 1) & (y == 0)).sum()); fn = int(((pred == 0) & (y == 1)).sum())
-    f1_s = 2 * tp / (2 * tp + fp + fn) if tp + fp + fn else np.nan
-    f1_f = 2 * tn / (2 * tn + fn + fp) if tn + fn + fp else np.nan
-    return {"n": int(len(y)), "n_fresh": int((y == 0).sum()), "n_spoiled": int((y == 1).sum()),
-            "accuracy": (tp + tn) / len(y), "macro_f1": np.nanmean([f1_s, f1_f]),
-            "spoiled_recall": tp / (tp + fn) if tp + fn else np.nan,
-            "fresh_recall": tn / (tn + fp) if tn + fp else np.nan,
-            "balanced_accuracy": np.nanmean([tp / (tp + fn) if tp + fn else np.nan, tn / (tn + fp) if tn + fp else np.nan]),
-            "errors": fp + fn}
-
-
-def group_index(groups):
-    uniq = np.unique(groups)
-    return uniq, [np.flatnonzero(groups == g) for g in uniq]
-
-
-def paired_comparison(y, pa, pb, groups, rng):
-    """A = reference model, B = compared model. Positive difference = B more accurate."""
-    ok_a, ok_b = (pa > 0.5).astype(int) == y, (pb > 0.5).astype(int) == y
-    b_img, c_img = int((ok_a & ~ok_b).sum()), int((~ok_a & ok_b).sum())
-    p_img = float(binomtest(b_img, b_img + c_img, 0.5).pvalue) if b_img + c_img else 1.0
-    uniq, idx = group_index(groups)
-    d_k = np.array([int((~ok_a[i] & ok_b[i]).sum()) - int((ok_a[i] & ~ok_b[i]).sum()) for i in idx])
-    n_k = np.array([len(i) for i in idx])
-    x2 = d_k.sum() ** 2 / (d_k ** 2).sum() if (d_k ** 2).sum() else 0.0
-    p_clu = float(chi2.sf(x2, 1))
-    diff = (ok_b.mean() - ok_a.mean())
-    boots = np.empty(N_BOOT)
-    for r in range(N_BOOT):
-        pick = rng.integers(0, len(uniq), len(uniq))
-        boots[r] = d_k[pick].sum() / n_k[pick].sum()
-    p_boot = min(1.0, 2 * min((boots <= 0).mean(), (boots >= 0).mean()))
-    return {"only_ref_correct": b_img, "only_compared_correct": c_img, "p_mcnemar_images": p_img,
-            "acc_diff": diff, "acc_diff_ci_lo": float(np.percentile(boots, 2.5)),
-            "acc_diff_ci_hi": float(np.percentile(boots, 97.5)), "p_bootstrap_groups": p_boot,
-            "x2_durkalski": float(x2), "p_mcnemar_clustered": p_clu,
-            "groups_with_discordance": int((d_k != 0).sum()), "n_groups": int(len(uniq))}
-
-
-def boot_ci(y, p, groups, key, rng, n_boot=2000):
-    uniq, idx = group_index(groups)
-    vals = []
-    for _ in range(n_boot):
-        pick = np.concatenate([idx[k] for k in rng.integers(0, len(uniq), len(uniq))])
-        if len(np.unique(y[pick])) < 2:
-            continue
-        vals.append(metrics(y[pick], p[pick])[key])
-    return float(np.percentile(vals, 2.5)), float(np.percentile(vals, 97.5))
 
 
 def wide(pred):
@@ -103,7 +51,7 @@ def main():
               ("meatguard_s:pruned", "baseline:mobilenet_v3_small"), ("meatguard_s:deployed", "baseline:mobilenet_v3_small"),
               ("baseline:mobilenet_v3_small", "baseline:efficientnet_b0"), ("baseline:mobilenet_v3_small", "teacher:resnet50"),
               ("baseline:mobilenet_v3_small", "baseline:shufflenet_v2_x1_0")]
-    rows = [{"reference": a, "compared": b, **paired_comparison(y, w[a].to_numpy(), w[b].to_numpy(), g, rng)}
+    rows = [{"reference": a, "compared": b, **paired_comparison(y, w[a].to_numpy(), w[b].to_numpy(), g, rng, n_boot=N_BOOT)}
             for a, b in pairs]
     paired = pd.DataFrame(rows)
     paired.to_csv(out / "paired_tests_clustered.csv", index=False)

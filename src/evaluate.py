@@ -7,6 +7,7 @@ Collects the models found under --runs:
     scratch      runs/student/scratch/best.pt          (MeatGuard-S without distillation)
     distilled    runs/student/distilled/best.pt        (MeatGuard-S)
     pruned       runs/student/pruned/best_model.pt     (pruned + fine-tuned)
+    ablations    runs/student/ablation_<v>/best.pt      (MeatGuard-S architecture ablations, revision R1)
     int8         runs/student/export/*_int8.tflite     (full-integer INT8 model)
     deployed     --deployed <file.tflite>               (the TFLite model chosen on validation for the app, e.g. a
                                                          mixed-precision variant from src.quantize_variants)
@@ -19,8 +20,12 @@ and writes to runs/results/:
 Usage:  python -m src.evaluate --data data/processed/full/crops --runs runs
         python -m src.evaluate --data data/processed/full/crops --runs runs
             --deployed runs/student/export/meatguard_s_int8_mixed.tflite
+        # only some models, into another folder (e.g. models added in the revision, next to finished results)
+        python -m src.evaluate --data data/processed/full/crops --runs runs_specimen/seed_0
+            --include "meatguard_s:ablation_*" "baseline:mobilevit_xxs" --out runs_specimen/seed_0/results_r1
 """
 import argparse
+import fnmatch
 import json
 import os
 import platform
@@ -71,6 +76,8 @@ def find_models(runs, deployed=None):
                       ("meatguard_s:pruned", "student/pruned/best_model.pt")):
         if (runs / rel).exists():
             models[name] = ("torch-student", runs / rel)
+    for ckpt in sorted((runs / "student").glob("ablation_*/best.pt")):
+        models[f"meatguard_s:{ckpt.parent.name}"] = ("torch-student", ckpt)
     for tfl in sorted((runs / "student" / "export").glob("*_int8.tflite")):
         models["meatguard_s:int8"] = ("tflite", tfl)
     if deployed:
@@ -91,6 +98,8 @@ def main():
     ap.add_argument("--no-latency", action="store_true")
     ap.add_argument("--deployed", default=None,
                     help="TFLite model chosen on validation for the app (evaluated as meatguard_s:deployed)")
+    ap.add_argument("--include", nargs="*", default=None,
+                    help="evaluate only models whose name matches one of these patterns (fnmatch, e.g. 'baseline:*')")
     args = ap.parse_args()
 
     device = resolve_device(args.device)
@@ -104,8 +113,10 @@ def main():
     paths = [Path(p).relative_to(data_dir).as_posix() for p, _ in test_loader.dataset.samples]
 
     models = find_models(args.runs, args.deployed)
+    if args.include:
+        models = {n: v for n, v in models.items() if any(fnmatch.fnmatch(n, pat) for pat in args.include)}
     if not models:
-        raise FileNotFoundError(f"No trained models under {args.runs}")
+        raise FileNotFoundError(f"No trained models under {args.runs}" + (f" matching {args.include}" if args.include else ""))
     results, preds, y_ref = {}, {}, None
     for name, (kind, path) in models.items():
         print(f"== {name}: {path}")

@@ -23,7 +23,7 @@ RESULTS   = $(RUNS)/results/test_results.json
 XAI       = $(RUNS)/xai/xai_summary.json
 
 .PHONY: all data sessions segment teacher baselines scratch distill compress export evaluate xai collect \
-        smoke dry-run setup clean help
+        smoke dry-run setup clean help seeds seeds-dry-run seeds-aggregate test
 
 all: collect
 
@@ -77,7 +77,22 @@ $(XAI): $(PRUNED)
 collect: $(RESULTS) $(XAI)
 	$(MAIN) --mode collect
 
+# ---- revision R1: multiple training seeds on the specimen-level split -----------------------------
+# Results in $(RUNS_R1)/seed_<s>/ for every seed in configs/config_r1.yaml; finished steps are skipped.
+CONFIG_R1 ?= configs/config_r1.yaml
+RUNS_R1   ?= runs_specimen
+seeds:
+	$(PYTHON) -m src.main --config $(CONFIG_R1) --runs $(RUNS_R1) --all-seeds
+seeds-dry-run:
+	$(PYTHON) -m src.main --config $(CONFIG_R1) --runs $(RUNS_R1) --all-seeds --dry-run
+# Tables 5/6 over seeds, variance decomposition and the seed-spread figure, in $(RUNS_R1)/R1/seeds/
+seeds-aggregate:
+	$(PYTHON) -m src.aggregate_seeds --runs $(RUNS_R1)
+
 # ---- checks ---------------------------------------------------------------------------------------
+test:
+	$(PYTHON) -m pytest -q tests
+
 smoke:
 	$(MAIN) --mode all --smoke
 

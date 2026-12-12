@@ -1,0 +1,98 @@
+# MeatGuard II — revision R1 config: specimen-level split, paper settings, multi-seed runs.
+# Differs from config.yaml in: data (specimen split), runs_dir, MeatGuard-S epochs/patience (150/30, as in the paper,
+# Table 4) and the `seeds` / `seed_runs` block.
+#   python -m src.main --config configs/config_r1.yaml --all-seeds            # every seed, steps from seed_runs.steps
+#   python -m src.main --config configs/config_r1.yaml --seed 0 --mode distill
+mode: "all"                     # Options: sessions, segment, teacher, baselines, scratch, distill, compress,
+                                #          export, evaluate, xai, collect, all (= teacher ... collect)
+device: "auto"                  # auto | cuda | cpu
+seed: 42                        # primary seed: the run reported in the submitted manuscript
+seeds: [42, 0, 1, 2, 3]         # training seeds for --all-seeds (the split stays fixed)
+seed_runs:                      # used whenever --seed or --all-seeds is given; results in <runs_dir>/seed_<s>/
+  teacher_arch: "resnet50"      # selected once on the primary seed; other seeds retrain this architecture only
+  steps: ["teacher", "baselines", "scratch", "distill", "compress", "export", "evaluate"]
+  adopt_primary: true           # seed_42/ starts as a copy of the primary run in <runs_dir>/ (no retraining)
+num_workers: 4
+runs_dir: "runs_specimen"       # all results are written here
+
+# --- Module Selection (Pointers to other YAMLs) ---
+data: "meatscan_specimen"       # configs/data/meatscan_specimen.yaml
+architecture: "meatguard_s"      # configs/model/meatguard_s.yaml
+augment: "domain"               # configs/train/augment/domain.yaml
+
+# --- Teacher candidates (selected on validation macro-F1) ---
+teacher:
+  archs: ["efficientnet_b0", "convnext_tiny", "swin_t", "resnet50"]
+  epochs: 30
+  batch_size: 64
+  lr: 3e-4
+  weight_decay: 0.05
+  warmup_epochs: 2
+  label_smoothing: 0.1
+  patience: 8
+
+# --- Lightweight comparison models (teacher recipe, saved under runs/baselines/) ---
+baselines: ["mobilenet_v3_small", "shufflenet_v2_x1_0", "efficientnet_b0"]
+
+# --- MeatGuard-S training (distillation and the no-KD ablation) ---
+training:
+  batch_size: 32
+  epochs: 150
+  lr: 1e-3
+  weight_decay: 1e-4
+  warmup_epochs: 5
+  patience: 30
+
+distillation:
+  alpha: 0.3                    # weight of the label cross-entropy
+  temperature: 4.0
+  beta: 0.1                     # weight of the feature-alignment loss
+
+# --- Compression and export ---
+compression:
+  amount: 0.3                   # share of prunable channels removed
+  epochs: 10                    # fine-tuning
+  lr: 1e-4
+  weight_decay: 1e-4
+
+export:
+  calibration_images: 500       # training images used to calibrate INT8 quantisation
+
+# --- Evaluation of the explanations ---
+xai:
+  val_per_class: 50             # Grad-CAM layer selection
+  test_per_class: 100           # 0 = all test images
+  per_session: 2
+  shap_background: 50
+  shap_samples: 100
+  sanity_images: 20
+
+# --- Visualization Master Switchboard ---
+visualization:
+  modality: "both"              # Options: image_only, dashboard, both
+  engine: "plotly"              # Options: matplotlib_sns, plotly
+  style_preset: "academic_blue" # configs/viz/styles/academic_blue.yaml
+  auto_visualize: true           # Visualize all pipeline outputs by default
+  save_dir: "artifacts/plots"
+
+# --- Revision R1 GPU experiments: src/r1_gpu.py, notebooks/06_r1_gpu_experiments.ipynb ---------------------
+r1_gpu:
+  hybrid_archs: ["mobilevit_xxs", "edgenext_xx_small"]    # pretrained CNN-transformer hybrids (timm), comment 6
+  hybrid_seeds: [42, 0, 1, 2, 3]                           # as the other Table 5 rows
+  ablations:                                               # MeatGuard-S without KD, comment 6
+    ablation_ir: {mixer: "ir"}                             # Stage 3: parameter-matched inverted residual block
+    ablation_identity: {mixer: "identity"}                 # Stage 3: no mixer block
+    ablation_no_se: {no_se: true}                          # Stage 4: no squeeze-and-excitation
+  ablation_seeds: [42, 0, 1]                               # 3 to save compute; add 2, 3 if Colab time allows
+  prune_amounts: [0.1, 0.2, 0.3, 0.4, 0.5]                 # pruning-ratio sweep on the primary run, comment 7
+  xai_models:                                              # explanations with alternative fills, comment 8
+    pruned: "student/pruned/best_model.pt"                 # paths relative to the primary run (runs_specimen/)
+    mobilenet_v3_small: "baselines/mobilenet_v3_small/best.pt"
+  xai_fills: ["mean", "blur", "noise"]
+  xai_test_per_class: 300
+  split_sweep:                                             # matching thresholds (min inliers, min cosine), comment 3
+    inl15_cos070: [15, 0.7]
+    inl30_cos070: [30, 0.7]
+    inl20_cos060: [20, 0.6]
+    inl20_cos080: [20, 0.8]
+  split_sweep_baselines: ["mobilenet_v3_small"]            # retrained on each split, with MeatGuard-S (no KD)

@@ -232,3 +232,30 @@ details of the test devices.
 | Out of GPU memory | lower `--batch-size` (teacher candidates: 32; MeatGuard-S: 16) |
 | Export fails on `onnx2tf` | install the export packages: `pip install onnx onnxruntime onnxscript onnx2tf onnx_graphsurgeon sng4onnx ai_edge_litert` |
 | A step should be redone | delete its folder under `runs/` (or pass `--restart` to a training command) |
+
+## 6. Revision R1: multiple training seeds
+
+`configs/config_r1.yaml` is `config.yaml` with the specimen-level split (`runs/specimen_check/specimens.csv`), the paper's
+MeatGuard-S settings (≤ 150 epochs, early stop after 30; Table 4), `runs_dir: runs_specimen` and a seed block:
+
+```bash
+make seeds-dry-run                     # what would run, per seed
+make seeds                             # = python -m src.main --config configs/config_r1.yaml --all-seeds
+python -m src.main --config configs/config_r1.yaml --seed 1 --mode distill      # one seed, one step
+# on Colab: notebooks/05_multi_seed.ipynb (adds --data <VM crops> --split-file <specimens.csv>)
+```
+
+- Each seed writes to `runs_specimen/seed_<s>/`; the split is the same for every seed.
+- Seeds other than 42 retrain only `seed_runs.teacher_arch` (ResNet-50, selected once on seed 42) as the teacher.
+- `seed_42/` starts as a copy of the published run (`teacher/`, `baselines/`, `student/`), so it is not retrained.
+- In seed mode, a step whose result file exists is skipped; `--force` runs it again.
+- `--data` and `--split-file` override the data YAML (also outside seed mode).
+
+After the seeds (or any subset) are evaluated: `make seeds-aggregate` (= `python -m src.aggregate_seeds --runs runs_specimen`)
+writes `runs_specimen/R1/seeds/`: `per_seed_metrics.csv`, `table5_seeds.csv` (mean, SD, t-CI over seeds and group-bootstrap CI
+of the seed mean), `table6_seeds_per_seed.csv` and `table6_seeds.csv` (paired tests per seed, sign consistency, pooled
+clustered test), `variance_decomposition.csv` (seed SD against specimen-sampling SD), `summary.json` and the
+`seed_spread_macro_f1` figure. All seeds must share the same test images, labels and specimen groups; the script stops otherwise.
+
+Shared statistics live in `src/stats/cluster.py` (group bootstrap, clustered McNemar, seed summaries, Wilson CI, κ),
+and the figure style for all new figures in `src/viz/style.py`. Tests: `make test` (or `python -m pytest -q tests`).

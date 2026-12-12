@@ -106,8 +106,19 @@ class MeatGuardS(nn.Module):
     MeatGuard-S: Hybrid CNN-Transformer Architecture.
     ~1.14M parameters, ~0.38 GMACs at 224x224 (measured; the original ~3.4M was a planning estimate).
     """
-    def __init__(self, num_classes=2):
+    MIXERS = ("transformer", "ir", "identity")
+
+    def __init__(self, num_classes=2, mixer="transformer", use_se=True):
+        """`mixer` and `use_se` select the architecture ablations of revision R1 (reviewer comment 6):
+        mixer="transformer" (default) is the paper's model; "ir" replaces the Stage-3 transformer block with a
+        parameter-matched inverted residual block (expansion 4: 0.54 M parameters vs 0.53 M; 0.366 vs 0.364 GMACs for the
+        whole model), "identity" removes it;
+        use_se=False removes the Stage-4 squeeze-and-excitation block. The defaults give the original module tree,
+        so existing checkpoints load unchanged."""
         super().__init__()
+        if mixer not in self.MIXERS:
+            raise ValueError(f"mixer must be one of {self.MIXERS}, not {mixer!r}")
+        self.variant = {"mixer": mixer, "use_se": bool(use_se)}
 
         # Stage 1: Depthwise Separable Conv Blocks (Local features)
         self.stage1 = nn.Sequential(
@@ -138,12 +149,14 @@ class MeatGuardS(nn.Module):
             nn.SiLU()
         )
         self.s3_down = nn.MaxPool2d(2) # 28 -> 14
-        self.s3_attn = TransformerBlock(dim=256, heads=4) # Output: 14x14x256
+        self.s3_attn = {"transformer": lambda: TransformerBlock(dim=256, heads=4),
+                        "ir": lambda: InvertedResidualBlock(256, 256, stride=1, expand_ratio=4),
+                        "identity": nn.Identity}[mixer]()  # Output: 14x14x256
 
         # Stage 4: MV2 Block + SE Attention (Channel refinement)
         self.stage4 = nn.Sequential(
             InvertedResidualBlock(256, 384, stride=1, expand_ratio=2),
-            SEBlock(384)
+            SEBlock(384) if use_se else nn.Identity()
         ) # Output: 14x14x384
         self.s4_down = nn.MaxPool2d(2) # 14 -> 7
 

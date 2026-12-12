@@ -14,6 +14,7 @@ versions and device). Model selection uses the validation split only; test resul
 Usage (from the repository root):
     python -m src.train_student distill  --data data/processed/full/crops
     python -m src.train_student distill  --data data/processed/full/crops --no-kd
+    python -m src.train_student distill  --data data/processed/full/crops --no-kd --mixer ir --run-name ablation_ir
     python -m src.train_student compress --data data/processed/full/crops
     python -m src.train_student export   --data data/processed/full/crops
 """
@@ -107,8 +108,12 @@ def distill(args):
     seed_everything(cfg["seed"])
     device = resolve_device(args.device)
     data_dir, split_file, counts = resolve_split(args)
-    out = Path(args.out) / ("scratch" if args.no_kd else "distilled")
+    out = Path(args.out) / (args.run_name or ("scratch" if args.no_kd else "distilled"))
     out.mkdir(parents=True, exist_ok=True)
+    variant = {"mixer": args.mixer, "use_se": not args.no_se}
+    if variant != {"mixer": "transformer", "use_se": True} and not args.no_kd:
+        raise ValueError("Architecture ablations are trained without distillation (--no-kd), to isolate the "
+                         "architecture; the KD alignment target is the Stage-3 transformer output.")
 
     train_loader, val_loader, _, class_weights = make_loaders(
         data_dir, strategy=cfg["strategy"], batch_size=cfg["batch_size"], seed=cfg["seed"],
@@ -117,8 +122,8 @@ def distill(args):
     if any(counts.get(k, 0) != v for k, v in found.items()) and not (args.allow_partial or args.smoke):
         raise ValueError(f"{data_dir} is missing images listed in {split_file.name}: found {found}, expected {counts}")
 
-    student = MeatGuardS(num_classes=2).to(device)
-    meta = {"model": "MeatGuardS", "mode": "scratch" if args.no_kd else "distilled",
+    student = MeatGuardS(num_classes=2, **variant).to(device)
+    meta = {"model": "MeatGuardS", "mode": "scratch" if args.no_kd else "distilled", "variant": variant,
             "class_names": sorted(p.name for p in data_dir.iterdir() if p.is_dir()),
             "positive_class": "Spoiled_CowMeat", "img_size": IMG_SIZE, "mean": MEAN, "std": STD,
             "split_file": str(split_file), "split_sha256": sha256(split_file), "split_counts": counts,
@@ -225,12 +230,25 @@ def load_student(path, device="cpu"):
     obj = torch.load(path, map_location=device, weights_only=False)
     if isinstance(obj, nn.Module):
         return obj.eval()
-    model = MeatGuardS(num_classes=len(obj["meta"]["class_names"]))
+    model = MeatGuardS(num_classes=len(obj["meta"]["class_names"]), **obj["meta"].get("variant", {}))
     model.load_state_dict(obj["model_state_dict"])
     return model.eval()
 
 
 # --------------------------------------------------------------------------- compress
+def conv_channels(model):
+    """Output channels of every convolution, by module name."""
+    return {n: m.out_channels for n, m in model.named_modules() if isinstance(m, nn.Conv2d)}
+
+
+def pruning_report(before, after):
+    """One row per convolution: stage, channels before and after pruning, share removed (revision R7)."""
+    import pandas as pd
+    rows = [{"layer": n, "stage": n.split(".")[0], "channels_before": c, "channels_after": after.get(n, c),
+             "removed_share": round(1 - after.get(n, c) / c, 4)} for n, c in before.items()]
+    return pd.DataFrame(rows)
+
+
 def compress(args):
     cfg = {k: getattr(args, k) for k in COMPRESS_DEFAULTS}
     seed_everything(cfg["seed"])
@@ -244,8 +262,10 @@ def compress(args):
 
     model = load_student(args.student, device).to(device)
     val_before = validate(model, val_loader, device, args.smoke)
+    channels_before = conv_channels(model)
     pruner = MeatGuardPruner(model)
     before, after = pruner.prune_conv_layers(amount=cfg["amount"])
+    pruning_report(channels_before, conv_channels(model)).to_csv(out / "pruning_report.csv", index=False)
     val_pruned = validate(model, val_loader, device, args.smoke)
     print(f"val macro-F1: distilled {val_before['macro_f1']:.4f} -> pruned, before fine-tuning "
           f"{val_pruned['macro_f1']:.4f}")
@@ -282,7 +302,7 @@ def compress(args):
     summary = {"student": str(args.student), "config": cfg, "split_sha256": sha256(split_file),
                "cost_before": before, "cost_after": after, "val_before_pruning": val_before,
                "val_after_pruning_before_finetune": val_pruned, "best_epoch": best["epoch"], "val": best["val"],
-               "channels_after": {n: m.out_channels for n, m in model.named_modules() if isinstance(m, nn.Conv2d)},
+               "channels_before": channels_before, "channels_after": conv_channels(model),
                "selection_rule": "max validation macro-F1, ties broken by lower validation loss",
                **environment(device)}
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
@@ -342,6 +362,10 @@ def main():
     d.add_argument("--teacher", default="runs/teacher/teacher_selection.json",
                    help="teacher_selection.json from train_teacher select, or a teacher best.pt")
     d.add_argument("--no-kd", action="store_true", help="ablation: same recipe with cross-entropy only")
+    d.add_argument("--mixer", default="transformer", choices=MeatGuardS.MIXERS,
+                   help="Stage-3 block (architecture ablation; needs --no-kd)")
+    d.add_argument("--no-se", action="store_true", help="ablation: no Stage-4 squeeze-and-excitation (needs --no-kd)")
+    d.add_argument("--run-name", default=None, help="output subfolder (default scratch/ or distilled/)")
     d.add_argument("--no-amp", action="store_true")
     d.add_argument("--restart", action="store_true", help="ignore last.pt and start over")
     d.add_argument("--allow-partial", action="store_true")
