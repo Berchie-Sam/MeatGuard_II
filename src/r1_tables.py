@@ -82,38 +82,49 @@ def split_figure(f1, leakage, path):
     from src.viz import style
     style.use()
     fig, (a, b) = style.figure("double", height_mm=66, ncols=2, gridspec_kw={"width_ratios": [1, 1.25]})
-    diag = [("same_capture_session_in_train", "Same capture session\nin training"),
-            ("specimen_group_in_train", "Same specimen group\nin training"),
-            ("direct_match_ge20", "Verified match\n(≥ 20 inliers)")]
+    diag = [("same_capture_session_in_train", "Same\ncapture\nsession"),
+            ("specimen_group_in_train", "Same\nspecimen\ngroup"),
+            ("direct_match_ge20", "Verified\nmatch\n(≥ 20 inl.)")]
     splits = [s for s in SPLIT_ORDER if s in set(leakage["split"])] if leakage is not None else []
     if splits:
         width = 0.8 / len(splits)
         shades = {"random": style.OKABE_ITO["grey"], "session": style.OKABE_ITO["sky"], "specimen": style.OKABE_ITO["blue"]}
         for k, s in enumerate(splits):
             r = leakage.set_index("split").loc[s]
-            a.bar(np.arange(len(diag)) + (k - (len(splits) - 1) / 2) * width, [100 * r[c] for c, _ in diag],
-                  width, color=shades[s], label=style.SPLITS[s])
+            xs = np.arange(len(diag)) + (k - (len(splits) - 1) / 2) * width
+            vals = [100 * r[c] for c, _ in diag]
+            a.bar(xs, vals, width, color=shades[s], label=style.SPLITS[s])
+            for xv, v in zip(xs, vals):
+                if v < 0.5:                                  # a zero bar is invisible: say so
+                    a.text(xv, 1, "0", ha="center", va="bottom", fontsize=6)
         a.set_xticks(range(len(diag)))
         a.set_xticklabels([l for _, l in diag], fontsize=6.5)
-        a.set_ylabel("Test images (%)")
-        a.set_ylim(0, 105)
-        a.legend(loc="upper right", fontsize=6.5)
+        a.set_ylabel("Test images linked to training (%)")
+        a.set_ylim(0, 125)
+        a.set_yticks(range(0, 101, 20))
+        a.legend(loc="upper center", ncol=len(splits), fontsize=6, columnspacing=0.8, handlelength=1.2)
     splits_f1 = [s for s in SPLIT_ORDER if s in set(f1["split"])]
     x = {s: i for i, s in enumerate(splits_f1)}
+    # only the models trained on every split (on the random split: teacher, the baselines, MeatGuard-S without KD)
+    n_splits = f1.groupby("model")["split"].nunique()
+    models = [m for m in n_splits.index if n_splits[m] == len(splits_f1)]
+    order = ["teacher"] + [m for m in style.MODEL_ORDER if m in models]
+    models = [m for m in order if m in models] + sorted(set(models) - set(order))
     teacher_style = ("Teacher", style.OKABE_ITO["black"], "o")
-    for model, g in f1.groupby("model"):
-        g = g.set_index("split").loc[[s for s in splits_f1 if s in set(g["split"])]]
+    for k, model in enumerate(models):
+        g = f1[f1["model"] == model].set_index("split").loc[splits_f1]
         lab, col, mk = teacher_style if model == "teacher" else (style.label(model), style.color(model), style.marker(model))
-        xs = [x[s] for s in g.index]
-        b.plot(xs, g["macro_f1"], marker=mk, color=col, label=lab, ms=4, lw=1.1)
+        dx = (k - (len(models) - 1) / 2) * 0.03                  # small offset so that the intervals do not overlap
+        b.plot([x[s] + dx for s in g.index], g["macro_f1"], marker=mk, color=col, label=lab, ms=4, lw=1.1)
         if "specimen" in g.index:
             r = g.loc["specimen"]
-            b.vlines(x["specimen"], r["macro_f1_lo"], r["macro_f1_hi"], color=col, lw=0.8, alpha=0.6)
+            b.vlines(x["specimen"] + dx, r["macro_f1_lo"], r["macro_f1_hi"], color=col, lw=0.8, alpha=0.6)
     b.set_xticks(range(len(splits_f1)))
-    b.set_xticklabels([style.SPLITS[s] for s in splits_f1])
+    b.set_xticklabels([{"random": "Random\nimage-level", "session": "Capture\nsession",
+                        "specimen": "Specimen\nlevel"}[s] for s in splits_f1])
     b.set_xlim(-0.3, len(splits_f1) - 0.7)
-    b.set_ylabel("Test macro-F1")
-    b.legend(loc="lower left", fontsize=6, ncol=1)
+    b.set_ylabel("Test macro-F1 (specimen split: 95% CI)")
+    b.legend(loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=6)
     style.panel_labels([a, b])
     return style.save(fig, path)
 

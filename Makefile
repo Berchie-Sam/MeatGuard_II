@@ -23,7 +23,7 @@ RESULTS   = $(RUNS)/results/test_results.json
 XAI       = $(RUNS)/xai/xai_summary.json
 
 .PHONY: all data sessions segment teacher baselines scratch distill compress export evaluate xai collect \
-        smoke dry-run setup clean help seeds seeds-dry-run seeds-aggregate test
+        smoke dry-run setup clean help seeds seeds-dry-run seeds-aggregate test r1 r1-dry-run
 
 all: collect
 
@@ -88,6 +88,16 @@ seeds-dry-run:
 # Tables 5/6 over seeds, variance decomposition and the seed-spread figure, in $(RUNS_R1)/R1/seeds/
 seeds-aggregate:
 	$(PYTHON) -m src.aggregate_seeds --runs $(RUNS_R1)
+
+# ---- revision R1: GPU experiments (src/r1_gpu.py; on Colab: notebooks/06_r1_gpu_experiments.ipynb) ----
+# make r1 TASK=shape-cue R1_ARGS="--data <crops> --masks <masks> --sessions <sessions.csv>"
+# TASK: smoke shape-cue xai prune-sweep random-split hybrids ablations evaluate-extra split-sweep ungated recall tables
+TASK    ?= tables
+R1_ARGS ?= --data data/processed/full/crops
+r1:
+	$(PYTHON) -m src.r1_gpu $(TASK) --runs $(RUNS_R1) $(R1_ARGS)
+r1-dry-run:
+	$(PYTHON) -m src.r1_gpu $(TASK) --runs $(RUNS_R1) $(R1_ARGS) --dry-run
 
 # ---- checks ---------------------------------------------------------------------------------------
 test:

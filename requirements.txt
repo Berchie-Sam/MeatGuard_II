@@ -11,10 +11,12 @@
 torch>=2.1.0
 torchvision>=0.16.0
 torch-pruning>=1.5.0                       # structured channel pruning (DepGraph)
+timm>=0.9.0                                 # pretrained hybrids MobileViT-XXS, EdgeNeXt-XXS (revision R1)
 
 # ── Numerical & Image Processing ───────────────────────────────────────────
 numpy>=1.24.0
 scipy>=1.7.0                                 # Spearman, exact McNemar (binomtest)
+statsmodels>=0.13.0                          # mixed-effects models of the explanation measures (R1)
 Pillow>=10.0.0
 opencv-python>=4.8.0                         # Grad-CAM overlay rendering
 scikit-learn>=1.3.0                          # Metrics (F1, AUC, McNemar)

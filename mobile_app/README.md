@@ -44,3 +44,21 @@ so that the input resembles the training crops; automatic segmentation on the ph
 NNAPI), and report it with the model file size. The float layer-normalisation and softmax operations may not be
 supported by every delegate; check which operations fall back to the CPU (for example with the TFLite benchmark
 tool's `--enable_op_profiling=true`) and report the delegate that actually runs the model.
+
+## Parity with the Python pipeline
+
+`python -m src.app_parity` checks that the app classifies exactly as the Python pipeline does:
+
+```
+python -m src.app_parity prepare --data <prepared data> --raw <MeatScan> --model <deployed .tflite> --out <eval dir>
+python -m src.app_parity compare --expected <eval dir>/expected_a.csv --phone <batch_a_*.csv written by the app>
+```
+
+`prepare` writes the test crops (stored losslessly, so the app sees the same pixels as Python), the original photos,
+their masks and the expected outputs of the TFLite model; copy `<eval dir>/eval` into the app's internal `files/`
+folder and run the batch mode. `compare` reports the differences in P(spoiled), the label agreement and the accuracy
+of both. For the deployed model, the app's preprocessing reproduced the reference pipeline pixel for pixel and the
+predicted labels agreed on all 1,578 test images of the specimen-level split.
+
+The app was evaluated on one Android tablet. Other phones differ in camera processing, processor, runtime and
+hardware-acceleration support, so accuracy, latency and memory use should be checked on each target device.

@@ -259,3 +259,26 @@ clustered test), `variance_decomposition.csv` (seed SD against specimen-sampling
 
 Shared statistics live in `src/stats/cluster.py` (group bootstrap, clustered McNemar, seed summaries, Wilson CI, κ),
 and the figure style for all new figures in `src/viz/style.py`. Tests: `make test` (or `python -m pytest -q tests`).
+
+## 7. Revision R1: GPU experiments
+
+`src/r1_gpu.py` runs the remaining experiments of the revision plan, one subcommand each; settings are in the `r1_gpu`
+block of `configs/config_r1.yaml`. On Colab use `notebooks/06_r1_gpu_experiments.ipynb`, which runs them in priority order
+and starts with the tests and a smoke test (`r1_gpu smoke`, outputs in `/content/r1_smoke` only). Every subcommand skips
+steps whose result file exists and training resumes, so a cell can be re-run after a disconnect; `--dry-run` prints the
+commands, `--force` re-runs finished steps.
+
+| Subcommand | Comment | What it runs | Results |
+|---|---|---|---|
+| `shape-cue` | 8 | `src.shape_cue_test`: tighter crop / meat fills the frame (spoiled, with a resampling control), shrunk meat (fresh), background replaced by noise or meat texture; every model of every seed | `R1/shape_cue/` |
+| `xai` | 8 | `src.evaluate_xai --fills mean blur noise` on MeatGuard-S (pruned) and MobileNetV3-Small, SHAP in the randomisation check; `src.xai_stats --fill`; Figure 5(e) | `R1/xai_fills/<model>/` |
+| `prune-sweep` | 7 | `train_student compress --amount 0.1 ... 0.5`; `src.compression_table` (step table, channels per stage, sweep figure) | `student/prune_sweep/`, `R1/compression/` |
+| `random-split` | 4 | random 70/15/15 split (`src.r1_tables random-split`), ResNet-50 + baselines + MeatGuard-S (no KD) trained on it; leakage table with macro-F1 and split figure | `runs_random/`, `R1/leakage/` |
+| `hybrids` | 6 | MobileViT-XXS and EdgeNeXt-XXS (timm, pretrained) for `hybrid_seeds`; TFLite INT8 export check | `seed_<s>/baselines/`, `R1/ablations/export_check.json` |
+| `ablations` | 6 | MeatGuard-S without KD: Stage 3 inverted residual / no mixer, Stage 4 without SE (`train_student distill --mixer --no-se --run-name`) | `seed_<s>/student/ablation_*/` |
+| `evaluate-extra` | 6 | `src.evaluate --include ...` for the hybrids and ablations; ablation table, accuracy-against-cost figure | `seed_<s>/results_r1/`, `R1/ablations/` |
+| `split-sweep` | 3 | specimen groups rebuilt for 4 threshold settings (verified pairs reused), MobileNetV3-Small and MeatGuard-S (no KD) retrained | `R1/split_sweep/` |
+| `ungated`, `recall` | 3 | `src.data.match_validation`: the candidate gate against verifying the top 50; recall on synthetic re-photographs | `R1/match_validation/` |
+| `tables` | | every table and figure again from the result files | `R1/` |
+
+New models are evaluated into `results_r1/`, so the finished `results/` of each seed (Tables 5 and 6) stay unchanged.

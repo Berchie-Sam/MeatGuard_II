@@ -110,7 +110,7 @@ def overview(path, dpi):
     c.band(4.7, 0.98, 7.40, 2.38, "Compression & deployment", STAGE["deploy"])
     c.band(0.08, 0.07, 7.40, 0.86, "Evaluation", STAGE["eval"])
     steps = [("img", "MeatScan\nimages", "data", "data"), ("aud", "Duplicate\naudit", "data", "process"),
-             ("ses", "Session\nsplit", "data", "process"), ("crp", "Meat\ncropping", "data", "process"),
+             ("ses", "Specimen\nsplit", "data", "process"), ("crp", "Meat\ncropping", "data", "process"),
              ("tch", "Teacher\ntraining", "teacher", "process"), ("kd", "Distillation", "train", "process"),
              ("prn", "Pruning", "deploy", "process"), ("ft", "Fine-tuning", "deploy", "process"),
              ("q8", "INT8", "deploy", "process"), ("app", "Android\napp", "deploy", "terminal")]
@@ -122,7 +122,7 @@ def overview(path, dpi):
     c.node("evm", 1.88, 0.42, "Classification\nmetrics", STAGE["eval"], w=1.0, h=0.4, fs=6.6)
     c.node("eff", 4.18, 0.42, "Efficiency &\nlatency", STAGE["eval"], w=1.0, h=0.4, fs=6.6)
     c.node("xai", 6.0, 0.42, "Explanation\nfaithfulness", STAGE["eval"], w=1.0, h=0.4, fs=6.6)
-    c.edge("ses", "evm", "s", "n", label="test sessions", colour=STAGE["data"])
+    c.edge("ses", "evm", "s", "n", label="test specimens", colour=STAGE["data"])
     c.edge("kd", "eff", "s", "n", colour=STAGE["train"])
     c.edge("app", "xai", "s", "e", via=[(7.0, 0.42)], colour=STAGE["deploy"])
     c.save(path, dpi)
